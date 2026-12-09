@@ -1,4 +1,4 @@
-import * as aws from '@aws-sdk/client-ses';
+import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
 import { Transporter, createTransport } from 'nodemailer';
 import { AWSSESConfig, Envelope } from '../../types';
 import { BaseAWSTransport } from './base';
@@ -9,14 +9,13 @@ class SES extends BaseAWSTransport<Transporter> {
   constructor(private settings: AWSSESConfig) {
     super(settings);
 
-    const ses = new aws.SES({
-      apiVersion: '2010-12-01',
+    const sesClient = new SESv2Client({
       region: this.region,
       credentials: this.credentials,
     });
 
     this.transport = createTransport({
-      SES: { ses, aws },
+      SES: { sesClient, SendEmailCommand },
     });
   }
 

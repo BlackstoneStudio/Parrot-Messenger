@@ -120,8 +120,7 @@ IAM Policy example:
     {
       "Effect": "Allow",
       "Action": [
-        "ses:SendEmail",
-        "ses:SendRawEmail"
+        "ses:SendEmail"
       ],
       "Resource": "*"
     }
