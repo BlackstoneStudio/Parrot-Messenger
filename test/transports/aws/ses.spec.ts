@@ -1,105 +1,66 @@
-import * as aws from '@aws-sdk/client-ses';
-import * as nodemailer from 'nodemailer';
+import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
+import { Parrot } from '../../../src';
 import SES from '../../../src/transports/aws/ses';
 
-jest.mock('@aws-sdk/client-ses', () => {
-  const mockSES = jest.fn();
-  return {
-    SES: mockSES,
-  };
-});
-jest.mock('nodemailer');
-
 describe('AWS SES Transport', () => {
-  let transport: SES;
-  let mockSendMail: jest.Mock;
+  const settings = {
+    auth: {
+      accessKeyId: 'test-key',
+      secretAccessKey: 'test-secret',
+      region: 'us-east-1',
+    },
+    defaults: {
+      from: 'noreply@example.com',
+    },
+  };
+  const message = {
+    to: 'recipient@example.com',
+    subject: 'Test Email',
+    html: '<p>Test content</p>',
+  };
+
+  // Keep Nodemailer real so a mismatched transport configuration fails this test.
+  let send: jest.SpyInstance;
 
   beforeEach(() => {
-    mockSendMail = jest.fn().mockResolvedValue({ messageId: '123' });
-
-    (aws.SES as unknown as jest.Mock).mockImplementation(() => ({}));
-    (nodemailer.createTransport as jest.Mock).mockReturnValue({
-      sendMail: mockSendMail,
-    });
-
-    transport = new SES({
-      auth: {
-        accessKeyId: 'test-key',
-        secretAccessKey: 'test-secret',
-        region: 'us-east-1',
-      },
-      defaults: {
-        from: 'noreply@example.com',
-      },
-    });
+    send = jest.spyOn(SESv2Client.prototype, 'send');
+    send.mockResolvedValue({ MessageId: 'test-id' });
   });
 
-  it('should create SES client with correct config', () => {
-    expect(aws.SES).toHaveBeenCalledWith({
-      apiVersion: '2010-12-01',
-      region: 'us-east-1',
-      credentials: {
-        accessKeyId: 'test-key',
-        secretAccessKey: 'test-secret',
-      },
-    });
+  afterEach(() => {
+    send.mockRestore();
   });
 
-  it('should send email through SES transport', async () => {
-    await transport.send({
-      to: 'recipient@example.com',
-      subject: 'Test Email',
-      html: '<p>Test content</p>',
-    });
+  it('sends a MIME message through SESv2 using the public Parrot API', async () => {
+    const parrot = new Parrot({ transports: [{ name: 'ses', settings }] });
 
-    expect(mockSendMail).toHaveBeenCalledWith({
-      from: 'noreply@example.com',
-      to: 'recipient@example.com',
-      subject: 'Test Email',
-      html: '<p>Test content</p>',
+    await parrot.send(message, { name: 'ses', class: 'email' });
+
+    expect(send).toHaveBeenCalledTimes(1);
+    const [[command]] = send.mock.calls;
+    expect(command).toBeInstanceOf(SendEmailCommand);
+    expect(command.input).toMatchObject({
+      FromEmailAddress: settings.defaults.from,
+      Destination: { ToAddresses: [message.to] },
+    });
+    const mime = Buffer.from(command.input.Content.Raw.Data).toString('utf8');
+    expect(mime).toContain('Subject: Test Email');
+    expect(mime).toContain('<p>Test content</p>');
+    const [client] = send.mock.contexts;
+    await expect(client.config.region()).resolves.toBe(settings.auth.region);
+    await expect(client.config.credentials()).resolves.toMatchObject({
+      accessKeyId: settings.auth.accessKeyId,
+      secretAccessKey: settings.auth.secretAccessKey,
     });
   });
 
-  it('should handle send errors and throw TransportError', async () => {
-    const sesError = new Error('SES send failed');
-    mockSendMail.mockRejectedValueOnce(sesError);
-
-    await expect(
-      transport.send({
-        to: 'recipient@example.com',
-        subject: 'Test Email',
-        html: '<p>Test content</p>',
-      }),
-    ).rejects.toThrow('SES error: SES send failed');
+  it('wraps SES send failures', async () => {
+    send.mockRejectedValueOnce(new Error('SES send failed'));
+    await expect(new SES(settings).send(message)).rejects.toThrow('SES error: SES send failed');
   });
 
-  it('should handle AWS specific errors', async () => {
-    const awsError = {
-      message: 'Invalid email address',
-      code: 'MessageRejected',
-      statusCode: 400,
-    };
-    mockSendMail.mockRejectedValueOnce(awsError);
-
-    await expect(
-      transport.send({
-        to: 'recipient@example.com',
-        subject: 'Test Email',
-        html: '<p>Test content</p>',
-      }),
-    ).rejects.toThrow('SES error: Invalid email address');
-  });
-
-  it('should handle errors without message', async () => {
-    const error = { code: 'UnknownError' };
-    mockSendMail.mockRejectedValueOnce(error);
-
-    await expect(
-      transport.send({
-        to: 'recipient@example.com',
-        subject: 'Test Email',
-        html: '<p>Test content</p>',
-      }),
-    ).rejects.toThrow('SES error: Unknown AWS error');
+  it('wraps AWS errors without a message', async () => {
+    send.mockRejectedValueOnce({ code: 'UnknownError' });
+    await expect(new SES(settings).send(message)).rejects.toThrow('SES error: Unknown AWS error');
   });
 });
